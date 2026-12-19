@@ -2,47 +2,95 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Skein node</title>
 <style>
-:root{--bg:#f5f6f8;--card:#fff;--fg:#1c1e21;--mut:#65676b;--line:#e2e6ec;--ac:#4fa553;--g1:#66bb6a;--g2:#388e3c;--alt:rgba(22,163,74,.10);--warn:#b45309;--bad:#dc2626;--shadow:0 1px 3px rgba(0,0,0,.06),0 4px 14px rgba(0,0,0,.04)}
-@media (prefers-color-scheme:dark){:root{--bg:#0a0a0a;--card:#151515;--fg:#e6e6e6;--mut:#a3a3a3;--line:#2a2a2a;--ac:#43a047;--g1:#2e7d32;--g2:#1b5e20;--alt:rgba(67,160,71,.14);--warn:#d99a2b;--bad:#e5534b;--shadow:0 1px 3px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.3)}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
-main{max-width:56rem;margin:0 auto;padding:1rem 16px 3rem}
-h1{font-size:1.3rem;margin:.6rem 0}h2{font-size:1rem;margin:0 0 .6rem}
+:root{--bg:#f5f6f8;--card:#fff;--fg:#1c1e21;--mut:#65676b;--line:#e2e6ec;--ac:#4fa553;--g1:#66bb6a;--g2:#388e3c;--alt:rgba(22,163,74,.10);--warn:#b45309;--bad:#dc2626}
+@media (prefers-color-scheme:dark){:root{--bg:#0a0a0a;--card:#151515;--fg:#e6e6e6;--mut:#a3a3a3;--line:#2a2a2a;--ac:#43a047;--g1:#2e7d32;--g2:#1b5e20;--alt:rgba(67,160,71,.14);--warn:#d99a2b;--bad:#e5534b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+main{max-width:58rem;margin:0 auto;padding:1rem 16px 3rem}
+h1{text-align:center;font-size:1.7rem;font-weight:700;margin:1rem 0 .3rem}h2{font-size:1rem;margin:0 0 .6rem}
+.sub{text-align:center;color:var(--mut);margin:0 0 .8rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.12);padding:.9rem 1rem;margin:.8rem 0;overflow-x:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:.8rem}.grid .card{margin:0}
 code{font:13px ui-monospace,Consolas,monospace;word-break:break-all}
-table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:.35rem .5rem;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:500}
-.dot{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;background:var(--ac);margin-right:.4rem}.dot.off{background:var(--bad)}
-.mut{color:var(--mut)}button,input{font:inherit;padding:.4rem .7rem;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
-button{cursor:pointer}input{width:min(100%,26rem)}a{color:var(--ac)}
-h1{text-align:center;font-size:1.7rem;font-weight:700;margin:1rem 0}
-button{font-weight:600;border-radius:8px;border:0;padding:.7rem 1.1rem;background:linear-gradient(135deg,var(--g1),var(--g2));color:#fff;transition:transform .15s,box-shadow .15s}
-button:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(76,175,80,.35)}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:500}
+.dot{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;background:var(--ac);margin-right:.4rem;vertical-align:middle}.dot.off{background:var(--bad)}.dot.wait{background:var(--warn)}
+.mut{color:var(--mut)}.small{font-size:13px}a{color:var(--ac)}
+input{font:inherit;padding:.6rem .8rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);flex:1;min-width:0}
 input:focus{outline:none;border-color:var(--ac);box-shadow:0 0 0 3px var(--alt)}
+button{font:inherit;font-weight:600;border-radius:8px;border:0;padding:.6rem 1rem;background:linear-gradient(135deg,var(--g1),var(--g2));color:#fff;cursor:pointer}
+button.flat{background:var(--alt);color:var(--fg)}
+form{display:flex;gap:.5rem}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin-top:.3rem}.bar i{display:block;height:100%;background:var(--ac)}
+.tag{display:inline-block;padding:0 .45rem;border-radius:999px;background:var(--alt);font-size:12px;margin-left:.3rem}
+ol{margin:.3rem 0 0;padding-left:1.2rem}li{margin:.2rem 0}
 </style></head><body><main>
-<h1><span class="dot" id="dot"></span>Skein node</h1>
-<div class="card"><h2>Your address</h2><code id="addr">…</code> <button id="copy">Copy</button>
-<p class="mut" id="sub"></p></div>
-<div class="card"><h2>Links</h2><table><thead><tr><th>Transport</th><th>Max packet</th><th>Neighbours heard</th></tr></thead><tbody id="links"></tbody></table></div>
-<div class="card"><h2>Open a node by address</h2>
-<form id="go"><input id="to" placeholder="5c1e:…  (paste an address)" autocomplete="off"> <button>Open</button></form></div>
-<div class="card"><h2>Names (.skein)</h2><table><thead><tr><th>Name</th><th>Address</th></tr></thead><tbody id="names"></tbody></table><p class="mut" id="nonames" hidden>No names heard yet.</p></div>
-<div class="card"><h2>Routes</h2><table><thead><tr><th>Node</th><th>Hops</th><th>Via</th><th>Last heard</th></tr></thead><tbody id="routes"></tbody></table><p class="mut" id="noroutes" hidden>No other node heard yet. Check that a peer or a radio is connected.</p></div>
+<h1><span class="dot wait" id="dot"></span>Skein node</h1>
+<p class="sub" id="sub">Connecting to the node…</p>
+
+<div class="card"><h2>Your address</h2><code id="addr">…</code> <button class="flat" id="copy" type="button">Copy</button>
+<p class="mut small" id="mysite"></p></div>
+
+<div class="card"><h2>Open a site</h2>
+<form id="go"><input id="to" placeholder="a name (hello) or an address (5c1e:…)" autocomplete="off" aria-label="Name or address"><button>Open</button></form>
+<p class="mut small" id="goerr"></p></div>
+
+<div class="card" id="help" hidden><h2>No other node yet</h2><ol class="small">
+<li>On the same Wi-Fi or Ethernet, nodes find each other by themselves within a few seconds (UDP port 7777 must not be blocked by a firewall).</li>
+<li>Elsewhere, start with <code>--peer THEIR-IP:7777</code> (only one side needs it).</li>
+<li>Over a radio, start with <code>--serial COM5</code> or <code>--mesh RADIO-IP:4403</code>; radio nodes announce themselves every 10 minutes, so the first contact can take a moment.</li>
+</ol></div>
+
+<div class="card"><h2>Links</h2><table><thead><tr><th>Link</th><th>Details</th><th>Heard</th></tr></thead><tbody id="links"></tbody></table></div>
+
+<div class="card" id="dl" hidden><h2>Transfers</h2><div id="transfers"></div></div>
+
+<div class="grid">
+<div class="card"><h2>Names (.skein)</h2><table><tbody id="names"></tbody></table><p class="mut small" id="nonames" hidden>No names heard yet.</p></div>
+<div class="card"><h2>Neighbours</h2><table><tbody id="neigh"></tbody></table><p class="mut small" id="noneigh" hidden>No direct neighbour yet.</p></div>
+</div>
+
+<div class="card"><h2>Routes</h2><table><thead><tr><th>Node</th><th>Hops</th><th>Via</th><th>Last heard</th></tr></thead><tbody id="routes"></tbody></table><p class="mut small" id="noroutes" hidden>No other node reachable yet.</p></div>
 </main><script>
-const $=i=>document.getElementById(i), esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const port=location.port||"80";
-async function tick(){
-  try{
-    const s=await (await fetch("/_status.json",{cache:"no-store"})).json();
-    $("dot").classList.remove("off"); $("addr").textContent=s.addr;
-    $("sub").textContent=`${s.routes.length} node${s.routes.length==1?"":"s"} reachable · ${s.names.length} name${s.names.length==1?"":"s"} known`;
-    $("links").innerHTML=s.links.map(l=>`<tr><td>${esc(l.name)}</td><td>${l.mtu} bytes</td><td>${l.peers}</td></tr>`).join("");
-    $("names").innerHTML=s.names.map(n=>`<tr><td><a href="http://${esc(n.name)}.skein.localhost:${port}/">${esc(n.name)}.skein</a>${n.mine?' <span class="mut">(yours)</span>':""}</td><td><code>${esc(n.addr)}</code></td></tr>`).join("");
-    $("nonames").hidden=s.names.length>0;
-    s.routes.sort((a,b)=>a.hops-b.hops);
-    $("routes").innerHTML=s.routes.map(r=>`<tr><td><a href="/_/${esc(r.addr)}/"><code>${esc(r.addr)}</code></a></td><td>${r.hops}</td><td>${esc(r.via)}</td><td>${r.age} s ago</td></tr>`).join("");
-    $("noroutes").hidden=s.routes.length>0;
-  }catch(e){$("dot").classList.add("off");$("sub").textContent="Node not answering…"}
+const $=i=>document.getElementById(i), esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const port=location.port||"80", hex=a=>a.replace(/:/g,""), site=h=>`http://${h}.skein.localhost:${port}/`;
+const ago=s=>s<60?`${s} s ago`:s<3600?`${Math.round(s/60)} min ago`:`${Math.round(s/3600)} h ago`;
+const short=a=>a.slice(0,14)+"…"+a.slice(-4);
+let fails=0;
+function radio(i){
+  if(!i||!i.radio)return "";
+  const parts=[i.radio,i.region,i.preset,i.freq_mhz?i.freq_mhz.toFixed(3)+" MHz":"",i.power_dbm>0?i.power_dbm+" dBm":""].filter(Boolean).map(esc).join(" · ");
+  const left=i.budget_left_pct??100;
+  return `${parts}${i.connected?"":' <span class="tag" style="color:var(--bad)">disconnected, retrying</span>'}`+
+    `<div class="small mut">${(i.airtime_ms/1000).toFixed(1)} s on the air per full packet · duty cycle ${Math.round(i.duty_pct)} % · airtime left now ${left} %${i.pacing?"":" · pacing off"}</div><div class="bar" title="airtime budget left"><i style="width:${left}%"></i></div>`;
 }
-$("copy").onclick=()=>navigator.clipboard?.writeText($("addr").textContent);
-$("go").onsubmit=e=>{e.preventDefault();const a=$("to").value.trim();if(a)location.href="/_/"+a+"/"};
-tick();setInterval(tick,3000);
+async function tick(){
+  let s;
+  try{ s=await (await fetch("/_status.json",{cache:"no-store"})).json(); fails=0; }
+  catch(e){ if(++fails>1){$("dot").className="dot off";$("sub").textContent="The node is not answering. Is skein still running?"} return; }
+  $("dot").className="dot"+(s.routes.length?"":" wait");
+  $("addr").textContent=s.addr;
+  const mine=s.names.filter(n=>n.mine);
+  $("mysite").innerHTML=(mine.length?mine.map(n=>`Your site: <a href="${site(esc(n.name))}">${esc(n.name)}.skein</a>`).join(" · "):"You do not share a site (start with --site DIR --name NAME).")+
+    ` · By address: <a href="${site(esc(s.hex))}">${esc(short(s.addr))}</a>`;
+  $("sub").textContent=`${s.routes.length} node${s.routes.length==1?"":"s"} reachable · ${s.names.length} name${s.names.length==1?"":"s"} · up ${ago(s.uptime).replace(" ago","")}`;
+  $("help").hidden=s.routes.length>0;
+  $("links").innerHTML=s.links.map(l=>`<tr><td>${esc(l.name)}<div class="small mut">${l.mtu} bytes/packet</div></td><td>${l.info?radio(l.info):'<span class="mut">fast link</span>'}</td><td>${l.peers}</td></tr>`).join("");
+  const tr=s.incoming.map(t=>{const pc=t.total?Math.round(100*t.got/t.total):0;return `<div class="small"><code>${esc(t.path)}</code> from <code>${esc(short(t.addr))}</code> · ${t.total?`${t.got}/${t.total} packets`:"waiting for the first packet"} · ${t.secs} s<div class="bar"><i style="width:${pc}%"></i></div></div>`}).join("");
+  $("transfers").innerHTML=tr+(s.serving?`<p class="small mut">Sending ${s.serving} file${s.serving==1?"":"s"} to other nodes.</p>`:"");
+  $("dl").hidden=!tr&&!s.serving;
+  $("names").innerHTML=s.names.map(n=>`<tr><td><a href="${site(esc(n.name))}">${esc(n.name)}.skein</a>${n.mine?'<span class="tag">yours</span>':""}</td><td><code>${esc(short(n.addr))}</code></td></tr>`).join("");
+  $("nonames").hidden=s.names.length>0;
+  $("neigh").innerHTML=s.neighbours.map(n=>`<tr><td><code>${esc(short(n.addr))}</code>${n.links.length>1?`<span class="tag">${n.links.length} links in use together</span>`:""}</td><td class="small">${n.links.map(esc).join("<br>")}</td></tr>`).join("");
+  $("noneigh").hidden=s.neighbours.length>0;
+  s.routes.sort((a,b)=>a.hops-b.hops);
+  $("routes").innerHTML=s.routes.map(r=>`<tr><td><a href="${site(hex(esc(r.addr)))}"><code>${esc(r.addr)}</code></a></td><td>${r.hops}${r.radio?'<span class="tag">radio</span>':""}</td><td class="small">${esc(r.via)}</td><td class="small">${ago(r.age)}</td></tr>`).join("");
+  $("noroutes").hidden=s.routes.length>0;
+}
+$("copy").onclick=()=>{navigator.clipboard?.writeText($("addr").textContent);$("copy").textContent="Copied";setTimeout(()=>$("copy").textContent="Copy",1500)};
+$("go").onsubmit=e=>{
+  e.preventDefault(); let v=$("to").value.trim().toLowerCase().replace(/^https?:\/\//,"").replace(/\/.*$/,"").replace(/\.skein(\.localhost)?(:\d+)?$/,"");
+  if(/^5c1e(:[0-9a-f]{4}){7}$/.test(v)) v=hex(v);
+  if(/^[a-z0-9-]{1,63}$/.test(v)){ $("goerr").textContent=""; location.href=site(v); }
+  else $("goerr").textContent="Type a name like hello, or a full address like 5c1e:1234:…";
+};
+tick();setInterval(tick,2000);
 </script></body></html>

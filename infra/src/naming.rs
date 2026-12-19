@@ -1,7 +1,11 @@
 //! Names: `something.skein`, first come first served, owned by a key. Records are signed and gossiped; no central registry.
-use crate::identity::{addr_of, verify, Addr};
+use crate::identity::{addr_of, parse_hex_addr, verify, Addr};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// Records are cheap to make, so the store is bounded: a flood of fake names cannot exhaust memory.
+pub const MAX_NAMES: usize = 4096;
+pub const MAX_NAMES_PER_OWNER: usize = 16;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct NameRecord {
@@ -11,12 +15,14 @@ pub struct NameRecord {
     pub sig: Vec<u8>,
 }
 
-/// 1 to 63 characters: a-z, 0-9 and '-', not starting or ending with '-'. (The ".skein" suffix is implied.)
+/// 1 to 63 characters: a-z, 0-9 and '-', not starting or ending with '-'. (The ".skein" suffix is implied.) A name that
+/// looks like a node address in hex is refused: `<address>.skein.localhost` always means that node.
 pub fn valid_name(n: &str) -> bool {
     (1..=63).contains(&n.len())
         && n.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
         && !n.starts_with('-')
         && !n.ends_with('-')
+        && parse_hex_addr(n).is_none()
 }
 
 impl NameRecord {
@@ -45,12 +51,16 @@ impl Names {
             return false;
         }
         match self.0.get(&r.name) {
-            Some(cur) if cur.owner != r.owner || cur.seq >= r.seq => false,
-            _ => {
-                self.0.insert(r.name.clone(), r);
-                true
+            Some(cur) if cur.owner != r.owner || cur.seq >= r.seq => return false,
+            Some(_) => {}
+            None => {
+                if self.0.len() >= MAX_NAMES || self.0.values().filter(|x| x.owner == r.owner).count() >= MAX_NAMES_PER_OWNER {
+                    return false;
+                }
             }
         }
+        self.0.insert(r.name.clone(), r);
+        true
     }
     pub fn resolve(&self, name: &str) -> Option<Addr> {
         self.0.get(name).map(NameRecord::addr)

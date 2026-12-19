@@ -51,3 +51,59 @@ pub fn session_seal(key: &[u8; 32], dir: u8, ctr: u64, aad: &[u8], plain: &[u8])
 pub fn session_open(key: &[u8; 32], dir: u8, ctr: u64, aad: &[u8], ct: &[u8]) -> Option<Vec<u8>> {
     ChaCha20Poly1305::new(key.into()).decrypt(&nonce(dir, ctr).into(), Payload { msg: ct, aad }).ok()
 }
+
+/// Session packet counter that never repeats, even across restarts and clock jumps: a repeated counter would reuse a
+/// ChaCha20-Poly1305 nonce, which leaks plaintext and allows forgeries. It starts from the clock (milliseconds) or from the
+/// last reservation saved on disk, whichever is higher, and reserves blocks ahead on disk before using them. That covers a
+/// Raspberry Pi with no clock battery that boots in 1970 when there is no internet.
+pub struct SessionCounter {
+    next: u64,
+    reserved: u64,
+    file: Option<std::path::PathBuf>,
+}
+
+const COUNTER_BLOCK: u64 = 1 << 16;
+
+impl SessionCounter {
+    /// In memory only, from the clock.
+    pub fn new() -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        SessionCounter { next: now, reserved: u64::MAX, file: None }
+    }
+    /// Backed by `path` (created if missing).
+    pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let saved = match std::fs::read_to_string(path) {
+            Ok(s) => s.trim().parse::<u64>().map_err(|_| std::io::Error::other(format!("{} is damaged", path.display())))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e),
+        };
+        let mut c = SessionCounter { next: Self::new().next.max(saved), reserved: 0, file: Some(path.into()) };
+        c.reserve()?;
+        Ok(c)
+    }
+    fn reserve(&mut self) -> std::io::Result<()> {
+        let upto = self.next.saturating_add(COUNTER_BLOCK);
+        if let Some(path) = &self.file {
+            let tmp = std::path::PathBuf::from(format!("{}.tmp", path.display()));
+            std::fs::write(&tmp, upto.to_string())?;
+            std::fs::rename(&tmp, path)?;
+        }
+        self.reserved = upto;
+        Ok(())
+    }
+    /// The next counter value. If the reservation cannot be written, counting goes on from memory (still unique until the
+    /// process restarts).
+    pub fn next(&mut self) -> u64 {
+        self.next += 1;
+        if self.next >= self.reserved && self.reserve().is_err() {
+            self.reserved = u64::MAX;
+        }
+        self.next
+    }
+}
+
+impl Default for SessionCounter {
+    fn default() -> Self {
+        Self::new()
+    }
+}

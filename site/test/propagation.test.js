@@ -63,3 +63,14 @@ assert.equal(P.qualityClass(12), 1);
 assert.equal(P.qualityClass(0.5), 3);
 assert.equal(P.qualityClass(-1), -1);
 console.log("propagation tests OK");
+
+// LoRa presets: a full Meshtastic packet takes ~2.2 s on LongFast and ~14 s on LongSlow; LongFast carries 1.07 kbps.
+const pLF = P.LORA_PRESETS.find(q => q.key === "long-fast"), pLS = P.LORA_PRESETS.find(q => q.key === "long-slow");
+assert.ok(Math.abs(P.loraAirtime(pLF, 255) - 2.157) < 0.01, `LongFast airtime ${P.loraAirtime(pLF, 255)}`);
+assert.ok(P.loraAirtime(pLS, 255) > 13.5 && P.loraAirtime(pLS, 255) < 15);
+assert.ok(Math.abs(P.loraBitrate(pLF) - 1074) < 1);
+// Range costs speed: every slower preset hears weaker signals; the duty cycle caps the sustained rate.
+for (let i = 1; i < P.LORA_PRESETS.length; i++) assert.ok(P.LORA_PRESETS[i].sens > P.LORA_PRESETS[i - 1].sens && P.loraBitrate(P.LORA_PRESETS[i]) > P.loraBitrate(P.LORA_PRESETS[i - 1]));
+assert.ok(P.loraThroughput(pLF) > 40 && P.loraThroughput(pLF) < 60, `LongFast sustained ${P.loraThroughput(pLF)} bit/s`);
+assert.ok(P.loraThroughput(pLF, 1) > 8 * P.loraThroughput(pLF));
+console.log("LoRa preset tests OK");

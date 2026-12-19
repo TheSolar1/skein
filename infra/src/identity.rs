@@ -1,7 +1,7 @@
 //! Node identity: one Ed25519 key (signatures, address) and one X25519 key (encryption), both from a 32-byte seed.
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand_core::{OsRng, RngCore};
-use std::path::Path;
+use std::{io, path::Path};
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 
 /// A Skein address: 16 bytes, always starting with 5c1e, derived from the public key (like an IPv6 address).
@@ -33,6 +33,22 @@ pub fn parse_addr(s: &str) -> Option<Addr> {
     (a[0] == 0x5c && a[1] == 0x1e).then_some(a)
 }
 
+/// The address as 32 hex digits without colons, usable as a host name: `5c1e0123….skein.localhost`.
+pub fn hex_addr(a: &Addr) -> String {
+    a.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn parse_hex_addr(s: &str) -> Option<Addr> {
+    if s.len() != 32 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut a = [0u8; 16];
+    for (i, b) in a.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    (a[0] == 0x5c && a[1] == 0x1e).then_some(a)
+}
+
 pub fn verify(vk: &[u8; 32], msg: &[u8], sig: &[u8]) -> bool {
     let (Ok(vk), Ok(sig)) = (VerifyingKey::from_bytes(vk), Signature::from_slice(sig)) else { return false };
     vk.verify(msg, &sig).is_ok()
@@ -53,16 +69,29 @@ impl Identity {
         OsRng.fill_bytes(&mut seed);
         Self::from_seed(seed)
     }
-    /// Load the seed from `path`, or create it. The file is the node's private key: keep it secret.
-    pub fn load_or_create(path: &Path) -> std::io::Result<Self> {
-        if let Ok(b) = std::fs::read(path) {
-            if let Ok(seed) = <[u8; 32]>::try_from(b.as_slice()) {
-                return Ok(Self::from_seed(seed));
+    /// Load the seed from `path`, or create it if the file does not exist. The file is the node's private key: keep it
+    /// secret. A file that exists but is not a key is an error, never overwritten (that would lose the node's identity
+    /// and its names). A new key file is readable by its owner only (on Unix).
+    pub fn load_or_create(path: &Path) -> io::Result<Self> {
+        match std::fs::read(path) {
+            Ok(b) => match <[u8; 32]>::try_from(b.as_slice()) {
+                Ok(seed) => Ok(Self::from_seed(seed)),
+                Err(_) => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} is not a Skein key (32 bytes expected, {} found); it was left untouched", path.display(), b.len()),
+                )),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let id = Self::generate();
+                let mut o = std::fs::OpenOptions::new();
+                o.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+                io::Write::write_all(&mut o.open(path)?, &id.sk.to_bytes())?;
+                Ok(id)
             }
+            Err(e) => Err(e),
         }
-        let id = Self::generate();
-        std::fs::write(path, id.sk.to_bytes())?;
-        Ok(id)
     }
     pub fn vk(&self) -> [u8; 32] {
         self.sk.verifying_key().to_bytes()

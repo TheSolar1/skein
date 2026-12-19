@@ -6,5 +6,6 @@ pub mod meshtastic;
 pub mod naming;
 pub mod node;
 pub mod packet;
+pub mod radio;
 pub mod routing;
 pub mod transport;

@@ -150,7 +150,34 @@
   ];
   const qualityClass = margin => QUALITY_CLASSES.findIndex(c => margin >= c.min); // -1 = not heard
 
-  const api = { beamwidth, gainToward, bearing, QUALITY_CLASSES, qualityClass, ANTENNAS, antennaGain, C, wavelength, fspl, knifeEdge, distKm, destination, pathLoss, lossProfile, GAIN_CLASSES, gainClass, rxPower, neededGain, antennaSize };
+  // LoRa modem presets used by Meshtastic radios, from the longest range to the fastest. Sensitivity = Meshtastic's
+  // published link budget minus its 22 dBm reference power. Same table as the Skein software (infra/src/radio.rs).
+  const LORA_PRESETS = [
+    { key: "long-slow", label: "LongSlow", sf: 12, bw: 125, cr: 8, sens: -136.5 },
+    { key: "long-moderate", label: "LongModerate", sf: 11, bw: 125, cr: 8, sens: -134 },
+    { key: "long-fast", label: "LongFast (Meshtastic default)", sf: 11, bw: 250, cr: 5, sens: -131 },
+    { key: "medium-slow", label: "MediumSlow", sf: 10, bw: 250, cr: 5, sens: -128.5 },
+    { key: "medium-fast", label: "MediumFast", sf: 9, bw: 250, cr: 5, sens: -126 },
+    { key: "short-slow", label: "ShortSlow", sf: 8, bw: 250, cr: 5, sens: -123.5 },
+    { key: "short-fast", label: "ShortFast", sf: 7, bw: 250, cr: 5, sens: -121 },
+  ];
+  // Raw bit rate on the air (bit/s).
+  const loraBitrate = p => (p.sf * p.bw * 1000 / 2 ** p.sf) * (4 / p.cr);
+  // Time on air (s) of a LoRa frame of `len` bytes: 16-symbol preamble, explicit header, CRC, low data rate optimisation
+  // above 16 ms per symbol (Semtech AN1200.13).
+  function loraAirtime(p, len) {
+    const ts = 2 ** p.sf / (p.bw * 1000), de = ts > 0.016 ? 2 : 0;
+    const n = Math.max(Math.ceil((8 * len - 4 * p.sf + 44) / (4 * (p.sf - de))), 0) * p.cr;
+    return (16 + 4.25 + 8 + n) * ts;
+  }
+  // Data a node can move per second over one radio, all overheads included: full 233-byte Meshtastic packets (255 bytes on
+  // the air) carrying about 150 bytes of file each, within a duty-cycle limit (EU 868/433 MHz: 10 % of the time).
+  function loraThroughput(p, duty = 0.1) {
+    const a = loraAirtime(p, 255);
+    return (150 * 8) / Math.max(a * 1.1 + 0.3, duty >= 1 ? 0 : a / (duty * 0.85));
+  }
+
+  const api = { LORA_PRESETS, loraBitrate, loraAirtime, loraThroughput, beamwidth, gainToward, bearing, QUALITY_CLASSES, qualityClass, ANTENNAS, antennaGain, C, wavelength, fspl, knifeEdge, distKm, destination, pathLoss, lossProfile, GAIN_CLASSES, gainClass, rxPower, neededGain, antennaSize };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Prop = api;
 })(typeof self !== "undefined" ? self : this);

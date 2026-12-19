@@ -7,10 +7,14 @@ const ZOOM = 9, TILE = 512; // terrain tiles (Mapterhorn, Terrarium encoding): a
 const CELL = 300, STEP = 200, RAY = 0.4; // zone grid cell (m), terrain sample spacing (m), angle between radials (deg)
 const MAX_CELLS = 700 * 700, MAX_NODES = 60;
 const ROUTER_ROLES = new Set(["ROUTER", "ROUTER_LATE", "ROUTER_CLIENT", "REPEATER"]);
-const PRESETS = { 868: { eirp: 14, sens: -130 }, 433: { eirp: 10, sens: -130 }, 2400: { eirp: 10, sens: -95 }, 5500: { eirp: 30, sens: -80 } }; // LoRa EU868 / LoRa 433 / Wi-Fi-BLE
+// Default power (EIRP) and sensitivity per band. 868 MHz: Meshtastic's EU band (869.4–869.65 MHz) allows 27 dBm ERP and
+// typical boards send ~22 dBm; LoRa sensitivity comes from the chosen preset (LongFast by default).
+const PRESETS = { 868: { eirp: 22, sens: -131 }, 433: { eirp: 12, sens: -131 }, 2400: { eirp: 10, sens: -95 }, 5500: { eirp: 30, sens: -80 } };
+const LORA = f => f === 868 || f === 433;
 
 const tileCache = new Map(), tileData = new Map();
-const store = (k, v) => { try { v === undefined ? JSON.parse(localStorage.getItem(k)) : localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+// Read (one argument) or write (two) a value kept in this browser. Storage can be missing or blocked: then nothing is kept.
+const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)); localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 let linking = false, linkA = null, linkLayer = L.layerGroup().addTo(map), skeinNodes = [], meshNodes = [], masts = null, zoneLayer = null, grid = null, selectedMarker = null, adding = false;
 const layers = { skein: L.layerGroup().addTo(map), mesh: L.layerGroup().addTo(map), masts: L.layerGroup() };
 
@@ -77,8 +81,32 @@ function hopGains(a, b, f, p) {
 }
 const BANDS = [868, 433, 2400, 5500];
 const bandName = f => (f === 5500 ? "5 GHz" : f === 2400 ? "2.4 GHz" : f + " MHz");
-const status = t => ($("status").textContent = t);
+// Messages show on top of the map, so they are seen on a phone too. Click one to hide it.
+const status = t => { $("status").textContent = t || ""; $("toast").classList.toggle("show", !!t); };
+$("toast").onclick = e => { if (e.target !== $("cancel")) status(""); };
 const tick = () => new Promise(r => setTimeout(r, 0));
+// One long computation at a time, with a Stop button.
+let job = null;
+function startJob() {
+  if (job) job.cancelled = true;
+  job = { cancelled: false };
+  $("cancel").hidden = false;
+  return job;
+}
+function endJob(j) {
+  if (job === j) { job = null; $("cancel").hidden = true; }
+}
+$("cancel").onclick = () => { if (job) job.cancelled = true; };
+// Sensitivity for band f: the panel value on the selected band, the chosen LoRa preset on the other LoRa band.
+const currentPreset = () => Prop.LORA_PRESETS.find(q => q.key === $("preset").value) || Prop.LORA_PRESETS[2];
+const sensFor = (f, p) => (f === p.f ? p.sens : LORA(f) ? currentPreset().sens : PRESETS[f]?.sens ?? p.sens);
+const kbps = q => `${(Prop.loraBitrate(q) / 1000).toFixed(2)} kb/s`;
+function showTab(name) {
+  for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.tab === name);
+  for (const s of document.querySelectorAll(".tab")) s.hidden = s.id !== "tab-" + name;
+  store("skein_tab", name);
+}
+for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => showTab(b.dataset.tab);
 
 // ── Zones: for every grid cell, the smallest antenna gain that still hears one of the nodes ──
 async function computeZones(nodes, p) {
@@ -93,13 +121,19 @@ async function computeZones(nodes, p) {
   const W = Math.ceil((x1 - x0) / cellP), H = Math.ceil((y1 - y0) / cellP);
   if (W * H > MAX_CELLS) return status(`Area too large (${W}×${H} cells): zoom in or reduce the max distance.`);
   const base = new Float32Array(W * H).fill(-Infinity), rays = [], stock = []; // base = best margin (dB) with a 0 dBi receiving antenna
+  const j = startJob();
   for (let k = 0; k < nodes.length; k++) {
     const n = nodes[k];
     status(`Computing zones… node ${k + 1}/${nodes.length}`);
     await prefetch(n.lat, n.lon, p.maxKm);
     await tick();
+    if (j.cancelled) { endJob(j); return status("Stopped."); }
     const steps = Math.round((p.maxKm * 1000) / STEP), prof = new Float32Array(steps + 1), at = new Array(steps + 1);
-    for (let b = 0; b < 360; b += RAY) {
+    for (let b = 0, r = 0; b < 360; b += RAY, r++) {
+      if (r % 60 === 59) {
+        await tick();
+        if (j.cancelled) { endJob(j); return status("Stopped."); }
+      }
       for (let i = 0; i <= steps; i++) {
         at[i] = Prop.destination(n.lat, n.lon, b, (i * STEP) / 1000);
         prof[i] = elevation(at[i][0], at[i][1]);
@@ -117,6 +151,7 @@ async function computeZones(nodes, p) {
       rays.push((reach * STEP) / 1000); stock.push((reachStock * STEP) / 1000);
     }
   }
+  endJob(j);
   grid = { base, W, H, x0, y0, cellP, crs, f: p.f, nodes: nodes.length, rays, stock, maxKm: p.maxKm };
   paintZones();
   status(`Zones from ${nodes.length} node${nodes.length > 1 ? "s" : ""}. Click anywhere to read the signal there.`);
@@ -153,6 +188,7 @@ function paintZones() {
 }
 
 function legend(f) {
+  $("legendtitle").textContent = $("colorby").value === "quality" ? "Signal quality" : "Antenna needed";
   if ($("colorby").value === "quality") {
     $("legend").innerHTML = Prop.QUALITY_CLASSES.map(c => `<div><i style="background:${c.color}"></i><b>${c.label}</b><small>${c.range}</small></div>`).join("");
     return;
@@ -183,6 +219,7 @@ function nodeDetails(n) {
     (n.local ? `<br><button id="rm" class="small">Remove this node</button>` : "");
 }
 function select(n, marker) {
+  showTab("zones");
   selectedMarker?.getElement()?.classList.remove("sel");
   selectedMarker = marker; marker.getElement()?.classList.add("sel");
   $("info").innerHTML = nodeDetails(n);
@@ -234,8 +271,10 @@ map.on("click", ev => {
     adding = false; $("add").classList.remove("on"); map.getContainer().style.cursor = "";
     const mine = localSkein(), spec = { lat: +ev.latlng.lat.toFixed(5), lon: +ev.latlng.lng.toFixed(5), h: Number($("txh").value), antenna: antennaForm(), signals: signalsForm() };
     if (!spec.signals.length) return status("Tick at least one signal (band) for your node first.");
-    mine.push(spec); store("skein_nodes_local", mine); skeinNodes.push({ ...spec, local: true, kind: "skein", role: "SKEIN" }); drawNodes();
-    return status("Node added (saved in this browser). Use “Export my nodes” to share them.");
+    const node = { ...spec, local: true, kind: "skein", role: "SKEIN" };
+    mine.push(spec); store("skein_nodes_local", mine); skeinNodes.push(node); drawNodes();
+    status("Node added (kept in this browser). Use “Export my nodes” to share it.");
+    return computeZones([node], params());
   }
   if (!grid) return status("Click a node, or press “Zones for nodes in view”, first.");
   const q = grid.crs.project(ev.latlng), cx = Math.floor((q.x - grid.x0) / grid.cellP), cy = Math.floor((q.y - grid.y0) / grid.cellP);
@@ -268,14 +307,54 @@ function pickLink(n) {
 function setLinking(on) {
   linking = on; linkA = null;
   $("link").classList.toggle("on", on);
+  $("link").textContent = on ? "Cancel" : "Pick two points";
   map.getContainer().style.cursor = on ? "crosshair" : "";
-  if (on) { linkLayer.clearLayers(); status("Click the first node (or any point)."); }
+  if (on) { showTab("link"); linkLayer.clearLayers(); status("Click the first node (or any point)."); } else status("");
+}
+// Margin (dB) of a link row with other antenna heights at both ends (same terrain profile, worst direction).
+function marginWith(prof, stepM, row, hA, hB, p, a, b) {
+  const loss = Math.max(Prop.pathLoss(prof, stepM, row.f, hA, hB), Prop.pathLoss(Array.from(prof).reverse(), stepM, row.f, hB, hA));
+  const { eA, eB, gA, gB } = hopGains(a, b, row.f, p);
+  return Math.min(eA + gB - loss, eB + gA - loss) - row.sens;
+}
+// What would make this link work, or go faster: another LoRa preset, higher antennas, a second radio.
+function optimise(prof, stepM, p, hA, hB, rows, a, b) {
+  const tips = [], best = rows.reduce((x, y) => (y.margin > x.margin ? y : x)), cur = currentPreset();
+  if (LORA(best.f)) {
+    const m = q => best.margin + (best.sens - q.sens); // the margin with preset q instead
+    if (best.margin >= 0) {
+      const fast = Prop.LORA_PRESETS.filter(q => m(q) >= 10).pop(); // the fastest one that stays reliable
+      if (fast && Prop.loraBitrate(fast) > Prop.loraBitrate(cur) * 1.05)
+        tips.push(`Faster: <b>${fast.label}</b> still leaves a ${m(fast).toFixed(0)} dB margin and carries ${(Prop.loraBitrate(fast) / Prop.loraBitrate(cur)).toFixed(1)}× more (${kbps(fast)}).`);
+      else if (best.margin < 10) {
+        const safe = Prop.LORA_PRESETS.filter(q => m(q) >= 10).pop();
+        if (safe && safe !== cur) tips.push(`More reliable: <b>${safe.label}</b> raises the margin to ${m(safe).toFixed(0)} dB (${kbps(safe)}).`);
+      }
+    } else {
+      const works = Prop.LORA_PRESETS.filter(q => m(q) >= 3).pop();
+      tips.push(works ? `Longer range: with <b>${works.label}</b> the link works (margin +${m(works).toFixed(0)} dB, ${kbps(works)}).`
+        : `Even <b>${Prop.LORA_PRESETS[0].label}</b>, the longest-range preset, leaves it ${(-m(Prop.LORA_PRESETS[0])).toFixed(0)} dB short.`);
+    }
+  }
+  if (best.margin < 3) {
+    let h = Math.ceil(Math.max(hA, hB)) + 1, mh = -Infinity;
+    for (; h <= 60; h++) if ((mh = marginWith(prof, stepM, best, h, h, p, a, b)) >= 3) break;
+    tips.push(h <= 60 ? `Higher: with both antennas <b>${h} m</b> above the ground (now ${hA} and ${hB} m), ${bandName(best.f)} works with a +${mh.toFixed(0)} dB margin.`
+      : "Even 60 m masts at both ends do not clear the terrain: put a relay in between.");
+  }
+  if (LORA(best.f) && best.margin >= 0)
+    tips.push(`Speed with ${cur.label}: ${kbps(cur)} on the air, about <b>${Math.round(Prop.loraThroughput(cur))} bit/s</b> of file data sustained with the 10 % duty cycle. A second radio on another frequency at each end (or a 433 MHz one) doubles it: Skein uses both at once.`);
+  if (rows.length > 1 && rows.filter(r => r.ok).length > 1) tips.push(`Both nodes share ${rows.filter(r => r.ok).map(r => bandName(r.f)).join(" and ")} and the link works on each: Skein spreads the traffic over all of them.`);
+  if (tips.length && LORA(best.f)) tips.push("Every node on a LoRa link must use the same preset and frequency (<code>skein radio</code> shows and sets them).");
+  return tips.length ? `<b>Make it work, or go faster</b><ul>${tips.map(t => `<li>${t}</li>`).join("")}</ul>` : "";
 }
 const fmtM = m => (m < 1 ? `${Math.round(m * 100)} cm` : `${m.toFixed(1)} m`);
 async function checkLink(a, b, p) {
   const dKm = Prop.distKm(a.lat, a.lon, b.lat, b.lon);
   if (dKm < 0.05) return status("These two points are the same place.");
   if (dKm > 200) return status("Too far apart (200 km max).");
+  showTab("link");
+  $("linkopt").innerHTML = "";
   status("Loading terrain…");
   await prefetch((a.lat + b.lat) / 2, (a.lon + b.lon) / 2, dKm / 2 + 2);
   const step = Math.max(STEP, (dKm * 1000) / 600), n = Math.round((dKm * 1000) / step), prof = new Float32Array(n + 1);
@@ -290,9 +369,9 @@ async function checkLink(a, b, p) {
   const rows = [];
   for (const f of common) {
     const loss = Math.max(Prop.pathLoss(prof, stepM, f, hA, hB), Prop.pathLoss(rev, stepM, f, hB, hA)); // worst direction
-    const sens = PRESETS[f]?.sens ?? p.sens, { eA, eB, gA, gB } = hopGains(a, b, f, p);
+    const sens = sensFor(f, p), { eA, eB, gA, gB } = hopGains(a, b, f, p);
     const margin = Math.min(eA + gB - loss, eB + gA - loss) - sens, free = Prop.fspl(dKm, f);
-    rows.push({ f, loss, free, margin, ok: margin >= 0, gA, gB });
+    rows.push({ f, loss, free, margin, ok: margin >= 0, gA, gB, sens });
   }
   const okAny = rows.some(r => r.ok), best = rows.reduce((x, y) => (y.margin > x.margin ? y : x));
   const line = r => `<b>${bandName(r.f)}</b>: ${r.ok ? "✔" : "✘"} margin ${r.margin >= 0 ? "+" : ""}${r.margin.toFixed(1)} dB · loss ${r.loss.toFixed(0)} dB (free space ${r.free.toFixed(0)} + terrain ${Math.max(0, r.loss - r.free).toFixed(0)})`;
@@ -305,8 +384,16 @@ async function checkLink(a, b, p) {
   L.polyline([[a.lat, a.lon], [b.lat, b.lon]], { color: ok ? "#1e9e5a" : "#d33", weight: 4, dashArray: ok ? null : "8 8" }).addTo(linkLayer);
   for (const e of [a, b]) L.circleMarker([e.lat, e.lon], { radius: 9, color: "#ff2d95", weight: 3, fill: false }).addTo(linkLayer);
   drawProfile(prof, stepM, p, hA, hB);
-  $("linkres").innerHTML += await meshPath(a, b, p, dKm, okAny);
-  status("");
+  $("linkopt").innerHTML = optimise(prof, stepM, p, hA, hB, rows, a, b);
+  $("sharelink").hidden = false;
+  $("sharelink").onclick = () => {
+    const u = `${location.origin}${location.pathname}?link=${[a.lat, a.lon, b.lat, b.lon].map(x => x.toFixed(5)).join(",")}&relays=${$("relays").value}`;
+    navigator.clipboard?.writeText(u).then(() => status("Link copied: whoever opens it sees this check."), () => status(u));
+  };
+  const j = startJob();
+  $("linkres").innerHTML += await meshPath(a, b, p, dKm, okAny, j);
+  endJob(j);
+  status(j.cancelled ? "Stopped." : "");
 }
 function drawProfile(prof, stepM, p, hA, hB) {
   const cv = $("profile"); cv.style.display = "block";
@@ -318,9 +405,14 @@ function drawProfile(prof, stepM, p, hA, hB) {
   for (let i = 0; i <= n; i++) ctx.lineTo(X(i), Y(prof[i]));
   ctx.lineTo(W, H); ctx.fillStyle = "#8a7a5c"; ctx.fill();
   ctx.beginPath(); ctx.moveTo(0, Y(hs[0])); ctx.lineTo(W, Y(hs[1]));
-  ctx.strokeStyle = "#ff2d95"; ctx.lineWidth = 2; ctx.stroke();
-  ctx.fillStyle = "#888"; ctx.font = "11px system-ui";
-  ctx.fillText(`${Math.round(Math.max(...prof))} m`, 4, 12);
+  ctx.strokeStyle = "#ff2d95"; ctx.lineWidth = 3; ctx.stroke();
+  // Labels with a halo in the panel colour, readable over the terrain too.
+  ctx.font = "20px system-ui"; ctx.lineJoin = "round"; ctx.lineWidth = 5;
+  ctx.strokeStyle = getComputedStyle(cv).backgroundColor; ctx.fillStyle = getComputedStyle(cv).color;
+  const label = (t, x) => { ctx.strokeText(t, x, 26); ctx.fillText(t, x, 26); };
+  label(`highest ${Math.round(Math.max(...prof))} m`, 8);
+  const km = `${((n * stepM) / 1000).toFixed(1)} km`;
+  label(km, W - ctx.measureText(km).width - 8);
 }
 
 // ── Node form: antenna type + length, several signals ───────────────────────
@@ -346,7 +438,7 @@ function pairMargin(a, b, f, p) {
   const dKm = Prop.distKm(a.lat, a.lon, b.lat, b.lon), n = Math.max(2, Math.round((dKm * 1000) / Math.max(STEP, (dKm * 1000) / 400)));
   const prof = new Float32Array(n + 1), stepM = (dKm * 1000) / n;
   for (let i = 0; i <= n; i++) prof[i] = elevation(a.lat + ((b.lat - a.lat) * i) / n, a.lon + ((b.lon - a.lon) * i) / n);
-  const hA = a.h || p.txH, hB = b.h || p.txH, sens = PRESETS[f]?.sens ?? p.sens;
+  const hA = a.h || p.txH, hB = b.h || p.txH, sens = sensFor(f, p);
   const loss = Math.max(Prop.pathLoss(prof, stepM, f, hA, hB), Prop.pathLoss(Array.from(prof).reverse(), stepM, f, hB, hA));
   const { eA, eB, gA, gB } = hopGains(a, b, f, p);
   return Math.min(eA + gB - loss, eB + gA - loss) - sens;
@@ -359,7 +451,7 @@ function segDistKm(n, a, b) {
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 const nodeName = n => `${n.kind === "skein" ? "Skein node" : n.kind === "mesh" ? "Meshtastic " + (ROUTER_ROLES.has(n.role) ? "router" : "node") : "point"} (${n.lat.toFixed(3)}, ${n.lon.toFixed(3)})`;
-async function meshPath(a, b, p, dKm, directOk) {
+async function meshPath(a, b, p, dKm, directOk, j = {}) {
   const mode = $("relays").value, f = p.f, hopMax = 60;
   if (directOk) return "<br><b>No relay needed:</b> the direct link works.";
   const pool = [...skeinNodes, ...(mode === "skein" ? [] : meshNodes.filter(n => mode === "all" || ROUTER_ROLES.has(n.role)))]
@@ -381,14 +473,15 @@ async function meshPath(a, b, p, dKm, directOk) {
   };
   const prev = new Array(N).fill(-2), queue = [0];
   prev[0] = -1;
-  for (let h = 0; h < queue.length && prev[N - 1] === -2; h++) {
-    for (let j = 1; j < N; j++) if (prev[j] === -2 && (await ok(queue[h], j))) { prev[j] = queue[h]; queue.push(j); }
+  for (let h = 0; h < queue.length && prev[N - 1] === -2 && !j.cancelled; h++) {
+    for (let k = 1; k < N; k++) if (prev[k] === -2 && (await ok(queue[h], k))) { prev[k] = queue[h]; queue.push(k); }
   }
+  if (j.cancelled) return "<br>Relay search stopped.";
   linkLayer.eachLayer(l => l.options?.mesh && linkLayer.removeLayer(l));
   if (prev[N - 1] === -2) {
     let near = 0, gap = Infinity;
     for (const i of queue) { const g = Prop.distKm(nodes[i].lat, nodes[i].lon, b.lat, b.lon); if (g < gap) { gap = g; near = i; } }
-    return `<br><b style="color:#d33">✘ No route through the network either</b> (${cand.length} relays tried, ${queue.length - 1} reached from the first point).` +
+    return `<br><b style="color:#d33">✘ No route through the network either</b> (${cand.length} relay${cand.length > 1 ? "s" : ""} tried, ${queue.length - 1} reached from the first point).` +
       (near ? `<br>The signal gets as far as ${nodeName(nodes[near])}, ${gap.toFixed(1)} km short of the other point: a relay between them would close the gap.` : "<br>The first point cannot even reach a relay: add a node close to it.");
   }
   const route = [];
@@ -402,11 +495,28 @@ async function meshPath(a, b, p, dKm, directOk) {
   const kinds = new Set(route.map(i => nodes[i].kind));
   return `<br><b style="color:#1e9e5a">✔ Connected through the network</b>: ${route.length - 1} hops, weakest hop margin +${worst.toFixed(1)} dB<br>` +
     route.slice(1, -1).map(i => "via " + nodeName(nodes[i])).join("<br>") +
-    (kinds.has("skein") && kinds.has("mesh") ? "<br><small>Mixes Skein and Meshtastic nodes: that needs the Meshtastic adapter, which is not built yet.</small>" : "");
+    (kinds.has("mesh") ? "<br><small>Goes through Meshtastic nodes: they would need to run Skein too (a plain Meshtastic radio does not repeat Skein packets, Skein does its own routing).</small>" : "");
 }
 
 // ── Wiring ───────────────────────────────────────────────────────────────────
-$("freq").onchange = () => { const d = PRESETS[$("freq").value]; $("eirp").value = d.eirp; $("sens").value = d.sens; legend(Number($("freq").value)); };
+// LoRa presets: range against speed.
+for (const q of Prop.LORA_PRESETS) $("preset").add(new Option(`${q.label} · ${kbps(q)} · ${q.sens} dBm`, q.key));
+$("preset").value = "long-fast";
+function presetInfo() {
+  const lora = LORA(Number($("freq").value));
+  $("presetrow").hidden = !lora;
+  if (!lora) return ($("presetinfo").textContent = "");
+  const q = currentPreset(), gain = Prop.LORA_PRESETS[2].sens - q.sens;
+  $("presetinfo").innerHTML = `${Prop.loraAirtime(q, 255).toFixed(1)} s on the air per full packet, about ${Math.round(Prop.loraThroughput(q))} bit/s of data sustained (10 % duty cycle). ` +
+    (Math.abs(gain) < 0.1 ? "The Meshtastic default." : `${gain > 0 ? "+" : ""}${gain.toFixed(1)} dB against LongFast: ${gain > 0 ? "×" + (10 ** (gain / 20)).toFixed(2) + " the range" : "÷" + (10 ** (-gain / 20)).toFixed(2) + " the range"} in open terrain, ${(Prop.loraBitrate(q) / Prop.loraBitrate(Prop.LORA_PRESETS[2])).toFixed(2)}× the speed.`) +
+    " Every node of a link must use the same preset.";
+}
+$("preset").onchange = () => { $("sens").value = currentPreset().sens; presetInfo(); if (grid) status("Preset changed: press “Zones for nodes in view” again to update the zones."); };
+$("freq").onchange = () => {
+  const f = Number($("freq").value), d = PRESETS[f];
+  $("eirp").value = d.eirp; $("sens").value = LORA(f) ? currentPreset().sens : d.sens;
+  presetInfo(); legend(f);
+};
 $("zones").onclick = () => computeZones(visibleNodes(), params());
 $("clear").onclick = () => { if (zoneLayer) map.removeLayer(zoneLayer); zoneLayer = grid = null; $("zonestats").textContent = ""; $("zonesize").textContent = ""; status(""); };
 $("link").onclick = () => setLinking(!linking);
@@ -448,7 +558,69 @@ $("rxpick").onchange = () => {
 };
 const refreshRx = () => { fillRxChoices(); const v = $("rxpick").value; if (v !== "custom" && v !== "stock") { const [t, s] = v.split(":"); $("rxg").value = Prop.antennaGain(t, Number(s), Number($("freq").value)).toFixed(1); } showShop(); };
 { const prev = $("freq").onchange; $("freq").onchange = () => { prev(); refreshRx(); if (grid) paintZones(); }; }
-refreshRx();
+
+// ── Settings kept in this browser ────────────────────────────────────────────
+const KEEP = ["freq", "preset", "eirp", "sens", "ngain", "txh", "rxh", "maxkm", "colorby", "zonesrc", "relays", "rxg", "routers"];
+{
+  const o = store("skein_settings") || {};
+  for (const id of KEEP) if (id in o) $(id).type === "checkbox" ? ($(id).checked = !!o[id]) : ($(id).value = o[id]);
+  refreshRx();
+  if (o.rxpick && [...$("rxpick").options].some(x => x.value === o.rxpick)) { $("rxpick").value = o.rxpick; showShop(); }
+  presetInfo();
+  showTab(store("skein_tab") || "zones");
+}
+document.querySelector("aside").addEventListener("change", () => {
+  const o = { rxpick: $("rxpick").value };
+  for (const id of KEEP) o[id] = $(id).type === "checkbox" ? $(id).checked : $(id).value;
+  store("skein_settings", o);
+});
+
+// ── Go to a place ────────────────────────────────────────────────────────────
+function goPlace(p) {
+  $("places").hidden = true;
+  const bb = p.boundingbox?.map(Number);
+  bb ? map.fitBounds([[bb[0], bb[2]], [bb[1], bb[3]]], { maxZoom: 13 }) : map.setView([+p.lat, +p.lon], 12);
+}
+$("search").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("q").value.trim(), ll = text.match(/^(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)$/);
+  if (!text) return;
+  if (ll) return map.setView([+ll[1], +ll[2]], 12); // "48.85, 2.35"
+  status("Searching…");
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&viewbox=-5.5,51.3,9.8,41.2&q=${encodeURIComponent(text)}`;
+    const list = await (await fetch(url, { headers: { "Accept-Language": "fr,en" } })).json();
+    if (!list.length) return status(`Nothing found for “${text}”.`);
+    status("");
+    if (list.length === 1) return goPlace(list[0]);
+    $("places").replaceChildren(...list.map(p => { const b = document.createElement("button"); b.type = "button"; b.textContent = p.display_name; b.onclick = () => goPlace(p); return b; }));
+    $("places").hidden = false;
+  } catch (err) {
+    status("Place search needs internet, and it is not answering right now.");
+  }
+};
+let meMarker = null;
+$("locate").onclick = () => {
+  if (!navigator.geolocation) return status("This browser cannot give your position.");
+  status("Finding your position…");
+  navigator.geolocation.getCurrentPosition(pos => {
+    const ll = [pos.coords.latitude, pos.coords.longitude];
+    meMarker?.remove();
+    meMarker = L.circleMarker(ll, { radius: 8, color: "#fff", weight: 3, fillColor: "#ff2d95", fillOpacity: 1 }).addTo(map).bindTooltip("You are here");
+    map.setView(ll, Math.max(map.getZoom(), 12));
+    status("You are the pink dot. Click a node near you, or use “Link” to check a link from here.");
+  }, () => status("Position not available (permission refused, or no signal)."), { timeout: 10000 });
+};
+// Escape leaves whatever mode is on.
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (linking) setLinking(false);
+  if (adding) { adding = false; $("add").classList.remove("on"); map.getContainer().style.cursor = ""; }
+  aiming = null;
+  if (job) job.cancelled = true;
+  $("places").hidden = true;
+  status("");
+});
 $("add").onclick = () => { adding = !adding; $("add").classList.toggle("on", adding); map.getContainer().style.cursor = adding ? "crosshair" : ""; status(adding ? "Click the map where your Skein node is." : ""); };
 $("export").onclick = () => { const t = JSON.stringify(localSkein(), null, 1); navigator.clipboard?.writeText(t); $("exported").value = t; status("Copied. Send it as a pull request to site/data/skein-nodes.json."); };
 $("routers").onchange = drawNodes;
@@ -462,7 +634,7 @@ for (const [id, key] of [["l-skein", "skein"], ["l-mesh", "mesh"], ["l-masts", "
     layers[key].addTo(map);
   };
 }
-legend(868);
+legend(Number($("freq").value));
 
 Promise.all([fetch("data/meshtastic.json").then(r => r.json()), fetch("data/skein-nodes.json").then(r => r.json()).catch(() => [])]).then(([mesh, skein]) => {
   meshNodes = mesh.map(([lat, lon, role, hw]) => ({ lat, lon, role, hw, kind: "mesh" }));

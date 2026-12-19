@@ -8,6 +8,8 @@ pub const KIND_NAME: u8 = 2;
 pub const KIND_DATA: u8 = 3;
 /// Compact data packet for radio links: 8-byte counter + AEAD under a session key (no signature, no ephemeral key).
 pub const KIND_SESSION: u8 = 4;
+/// "I just started: send me what you know." Empty body; answered with the same table dump a new neighbour gets.
+pub const KIND_HELLO_REQ: u8 = 5;
 pub const DEFAULT_TTL: u8 = 16;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -20,13 +22,16 @@ pub struct Packet {
     pub body: Vec<u8>,
 }
 
-/// Signed by the node: "this key lives at this address, sequence N". `hops` is not signed (relays increment it).
+/// Signed by the node: "this key lives at this address, sequence N". `hops` and `mtu` are not signed (relays update them).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Announce {
     pub vk: [u8; 32],
     pub xpub: [u8; 32],
     pub seq: u64,
     pub hops: u8,
+    /// Smallest packet size on the way from the announcing node to the relay that sent this copy (path MTU). A path that
+    /// crosses a radio hop needs radio-sized packets all the way.
+    pub mtu: u16,
     pub sig: Vec<u8>,
 }
 
@@ -51,6 +56,8 @@ pub enum Msg {
     Chunk { req: u32, idx: u32, total: u32, data: Vec<u8> },
     Resend { req: u32, missing: Vec<u32> },
     NotFound { req: u32 },
+    /// The file exists but is too big for the link it would cross (a radio link carries at most 256 KB per file).
+    TooLarge { req: u32, size: u64 },
 }
 
 fn opts() -> impl Options {

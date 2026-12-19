@@ -78,6 +78,65 @@ async fn bulk_transfer_across_a_relay() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The node's private key and hidden files are never served, even when they sit in the shared folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn private_files_are_never_served() {
+    let dir = std::env::temp_dir().join(format!("skein-private-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join("index.html"), "public").unwrap();
+    std::fs::write(dir.join(".env"), "PASSWORD=1").unwrap();
+    std::fs::write(dir.join(".git").join("config"), "secret").unwrap();
+    let key = dir.join("skein.key");
+    let _ = std::fs::remove_file(&key);
+    let id = Identity::load_or_create(&key).unwrap();
+
+    let (b, bport) = node(vec![]).await;
+    let udp = Udp::bind("127.0.0.1:0".parse().unwrap(), vec![bport]).await.unwrap();
+    let c = Node::new(id, vec![Arc::new(udp) as Arc<dyn Transport>]);
+    c.protect(&key);
+    c.start();
+    c.publish(dir.clone(), "private").await.unwrap();
+    let caddr = c.id.addr();
+    wait("B to learn C", || b.resolve("private") == Some(caddr)).await;
+    assert_eq!(b.fetch(caddr, "/").await.unwrap(), b"public");
+    for p in ["/skein.key", "/.env", "/.git/config", "/../skein.key"] {
+        assert_eq!(b.fetch(caddr, p).await, Err(FetchError::NotFound), "{p} must not be served");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_damaged_key_file_is_never_overwritten() {
+    let p = std::env::temp_dir().join(format!("skein-badkey-{}", std::process::id()));
+    std::fs::write(&p, b"not a key").unwrap();
+    assert!(Identity::load_or_create(&p).is_err());
+    assert_eq!(std::fs::read(&p).unwrap(), b"not a key");
+    std::fs::remove_file(&p).ok();
+}
+
+/// After a restart the session counter carries on above everything it may have used, whatever the clock says.
+#[test]
+fn session_counter_survives_restarts() {
+    use skein::crypto::SessionCounter;
+    let p = std::env::temp_dir().join(format!("skein-ctr-{}", std::process::id()));
+    std::fs::write(&p, (u64::MAX / 2).to_string()).unwrap(); // as if the clock had once been far ahead
+    let mut c = SessionCounter::open(&p).unwrap();
+    let first = c.next();
+    assert!(first > u64::MAX / 2);
+    let last = (0..100_000).map(|_| c.next()).last().unwrap();
+    drop(c);
+    let mut again = SessionCounter::open(&p).unwrap();
+    assert!(again.next() > last, "a counter value would repeat after a restart");
+    std::fs::remove_file(&p).ok();
+}
+
+#[test]
+fn names_that_look_like_addresses_are_refused() {
+    let id = Identity::generate();
+    assert!(!valid_name(&hex_addr(&id.addr())));
+    assert_eq!(parse_hex_addr(&hex_addr(&id.addr())), Some(id.addr()));
+}
+
 #[test]
 fn session_keys_match_on_both_sides_and_reject_tampering() {
     use skein::crypto::{session_key, session_open, session_seal};

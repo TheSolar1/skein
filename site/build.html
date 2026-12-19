@@ -34,6 +34,13 @@ input:focus{outline:none;border-color:var(--ac);box-shadow:0 0 0 3px var(--alt)}
 </tbody></table>
 <p class="mut" style="margin-bottom:0">Wi-Fi units are set up as a bridge (one access point, one client) and carry normal IP traffic, so run <code>skein run --peer IP:7777</code> on each side. Pick «&nbsp;5 GHz&nbsp;» in the map to see which spots have line of sight. Speeds are typical figures, not guarantees.</p></div>
 
+<h2>More speed or more range over LoRa</h2>
+<div class="card"><ul style="margin:0;padding-left:1.2rem">
+<li><b>Two radios = twice the speed.</b> Put a second LoRa board at each end on another frequency (another slot, or a 433 MHz board next to the 868 MHz one) and run <code>skein run --serial COM5 --serial COM6</code>: Skein sends over both at once and each radio keeps its own airtime allowance. A second Heltec V3 is about 21–25 €.</li>
+<li><b>Longer range, slower.</b> <code>skein radio --serial COM5</code> lists every Meshtastic preset with its range and speed. LongModerate reaches about 1.4× farther than the default LongFast in open terrain, LongSlow about 1.9×, at a sixth of the speed. Change it with <code>--preset long-slow --apply</code>; every node on the link needs the same preset.</li>
+<li><b>Why so slow?</b> In Europe a 868 MHz radio may transmit only 10 % of the time. A full LongFast packet lasts 2.2 s on the air, so one radio moves about 50 bit/s of file data on average: fine for messages and small pages, not for photos.</li>
+</ul></div>
+
 <h2>Under 30 €: what you can actually build</h2>
 <p class="lead">Prices checked on 5 November 2026 in European shops, bare item, shipping not included. They change by seller: treat them as the real order of magnitude, not a quote.</p>
 <div class="card"><table>
@@ -72,7 +79,7 @@ input:focus{outline:none;border-color:var(--ac);box-shadow:0 0 0 3px var(--alt)}
 <li>Flash Meshtastic from <a href="https://flasher.meshtastic.org">flasher.meshtastic.org</a> (in a Chromium-based browser) and set the region to <code>EU_868</code>.</li>
 <li>Download Skein and build it: <code>cargo build --release</code> in the <code>infra</code> folder (see the <a href="https://github.com/TheSolar1/skein">repository</a>).</li>
 <li>Run <code>skein run --serial COM5</code> (your port may differ). Over Wi-Fi instead: <code>skein run --mesh IP-OF-THE-BOARD:4403</code>.</li>
-<li>Open <code>http://127.0.0.1:8080/</code> for the node panel: your address, neighbours, routes and names.</li>
+<li>Open <code>http://localhost:8080/</code> for the node panel: your address, radios and their airtime budget, neighbours, transfers, routes and names.</li>
 <li>Back on the map, place your node and use «&nbsp;Export my nodes&nbsp;» to share its position.</li>
 </ol></div>
 
